@@ -20,6 +20,10 @@ RUN npm install tw-animate-css
 # Ensure clsx and tailwind-merge are installed (required by lib/utils.ts)
 RUN npm install clsx tailwind-merge
 
+# Animation stack for assembled sites. GSAP is used as generated code, which
+# the standard license allows. Motion, Lenis, Three.js, and React Three Fiber are MIT.
+RUN npm install gsap motion lenis three @react-three/fiber @react-three/drei
+
 # Move the Nextjs app to the home directory and remove the nextjs-app directory
 RUN mv /home/user/nextjs-app/* /home/user/ && rm -rf /home/user/nextjs-app
 

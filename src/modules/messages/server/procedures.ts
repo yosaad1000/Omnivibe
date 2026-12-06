@@ -4,7 +4,7 @@ import { TRPCError } from "@trpc/server";
 import { prisma } from "@/lib/db";
 import { inngest } from "@/inngest/client";
 import { protectedProcedure, createTRPCRouter } from "@/trpc/init";
-import { consumeCredits } from "@/lib/usage";
+import { consumeCredits, isOutOfCredits, refundCredits } from "@/lib/usage";
 
 export const messagesRouter = createTRPCRouter({
   getMany: protectedProcedure
@@ -52,36 +52,41 @@ export const messagesRouter = createTRPCRouter({
         throw new TRPCError({ code: "NOT_FOUND", message: "Project not found" });
       }
 
+      const isPro = typeof ctx.auth.has === "function" && ctx.auth.has({ plan: "pro" });
       try {
         await consumeCredits();
       } catch (error) {
-        if (error instanceof Error) {
-          throw new TRPCError({ code: "BAD_REQUEST", message: "Something went wrong" });
-        } else {
-          throw new TRPCError({
-            code: "TOO_MANY_REQUESTS",
-            message: "You have run out of credits"
-          });
+        if (isOutOfCredits(error)) {
+          throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "You have run out of credits" });
         }
+        throw new TRPCError({ code: "BAD_REQUEST", message: "Something went wrong" });
       }
 
-      const createdMessage = await prisma.message.create({
-        data: {
-          projectId: existingProject.id,
-          content: input.value,
-          role: "USER",
-          type: "RESULT",
-        },
-      });
+      try {
+        const createdMessage = await prisma.message.create({
+          data: {
+            projectId: existingProject.id,
+            content: input.value,
+            role: "USER",
+            type: "RESULT",
+          },
+        });
 
-      await inngest.send({
-        name: "code-agent/run",
-        data: {
-          value: input.value,
-          projectId: input.projectId,
-        },
-      });
+        await inngest.send({
+          name: "code-agent/run",
+          data: {
+            value: input.value,
+            projectId: input.projectId,
+            userId: ctx.auth.userId,
+            isPro,
+          },
+        });
 
-      return createdMessage;
+        return createdMessage;
+      } catch (error) {
+        await refundCredits(ctx.auth.userId, isPro).catch(() => undefined);
+        if (error instanceof TRPCError) throw error;
+        throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Could not start generation" });
+      }
     }),
 });

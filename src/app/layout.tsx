@@ -20,7 +20,7 @@ const geistMono = Geist_Mono({
 
 export const metadata: Metadata = {
   title: "Omnivibe",
-  description: "Create apps and websites by chatting with AI",
+  description: "Prompt-to-animated-site builder. Plan a page, assemble it from a library of motion sections, and keep the code.",
 };
 
 export default function RootLayout({

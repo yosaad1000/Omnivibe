@@ -1,259 +1,313 @@
-import { inngest } from "./client";
-import { createAgent, createNetwork, anthropic, createTool, type Tool , type Message , createState} from "@inngest/agent-kit";
-import { Sandbox } from "e2b";
-import { prisma } from "@/lib/db";
+import { anthropic, createAgent, createNetwork, createState, createTool, type Message, type Tool } from "@inngest/agent-kit";
 import { z } from "zod";
-import { getSandbox, lastAssistantTextMessageContent, getLastAssistantMessage, parseAgentOutput } from "./utils";
-import { FRAGMENT_TITLE_PROMPT , PROMPT , RESPONSE_PROMPT } from "@/prompt";
-import { SANDBOX_TIMEOUT } from "./types";
+
+import { prisma } from "@/lib/db";
+import { assembleSite, mergePersistedCustom } from "@/registry/assemble";
+import { replyFromSpec, titleFromSpec } from "@/registry/plan";
+import { resolvePlan } from "@/registry/resolve-plan";
+import type { Gap, SiteSpec } from "@/registry/schema";
+import { validateSiteSpec } from "@/registry/validate";
+import { GAP_PROMPT } from "@/prompt";
+
+import { inngest } from "./client";
+import { refundOnce } from "./refund";
+import { ensureAnimationLibs, openSandbox, sandboxHost, writeFiles } from "./sandbox-files";
+import { getSandbox, lastAssistantTextMessageContent } from "./utils";
 
 interface AgentState {
-    files: { [path: string]: string };
-    summary: string;
+  files: Record<string, string>;
+  summary: string;
 }
 
+type RunData = {
+  value?: string;
+  text?: string;
+  projectId?: string;
+  userId?: string;
+  isPro?: boolean;
+};
+
+const UNCHANGED_COPY = "I kept the current site. I can change the theme, add or remove pricing, a quiz, a gallery, or a 3D scene, or set a new headline in quotes. Open-ended rewrites use the planner when ANTHROPIC_API_KEY is set.";
+
 export const codeAgentfunction = inngest.createFunction(
-    { id: "code-agent", triggers: [{ event: "code-agent/run" }] },
-    async ({ event, step }) => {
-        if (!process.env.E2B_API_KEY) {
-            throw new Error("E2B_API_KEY is required to create a sandbox");
-        }
-
-        const sandboxId = await step.run("get-sandbox-id", async () => {
-            const sandbox = await Sandbox.create("yosaad1000/vibe-nextjs-test3");
-            await sandbox.setTimeout(SANDBOX_TIMEOUT);
-            return sandbox.sandboxId;
-        });
-
-
-        const previousMessages = await step.run("get-previous-messages", async () => {
-        const formattedMessages: Message[] = [];
-
-        const messages = await prisma.message.findMany({
-            where: {
-            projectId: event.data.projectId,
-            },
-            orderBy: {
-            createdAt: "desc",
-            },
-            take: 5,
-        });
-
-        for (const message of messages) {
-            formattedMessages.push({
-            type: "text",
-            role: message.role === "ASSISTANT" ? "assistant" : "user",
-            content: message.content,
-            })
-        }
-
-        return formattedMessages.reverse();
-        });
-
-        const state = createState<AgentState>(
-        {
-            summary: "",
-            files: {},
+  {
+    id: "code-agent",
+    retries: 1,
+    triggers: [{ event: "code-agent/run" }],
+    onFailure: async ({ event, error }) => {
+      const original = (event.data as { event?: { id?: string; data?: RunData } }).event;
+      const data = original?.data;
+      if (!data?.projectId) return;
+      await refundOnce({
+        eventId: original?.id || event.data.run_id,
+        userId: data.userId,
+        projectId: data.projectId,
+        isPro: Boolean(data.isPro),
+      });
+      await prisma.message.create({
+        data: {
+          projectId: data.projectId,
+          content: "The generation failed and the credit was returned. Try the prompt again.",
+          role: "ASSISTANT",
+          type: "ERROR",
         },
-        {
-            messages: previousMessages,
-        },
-        );
+      });
+      console.error("code-agent failed", error instanceof Error ? error.message : error);
+    },
+  },
+  async ({ event, step }) => {
+    const data = event.data as RunData;
+    const promptText = data.text || data.value || "";
+    const projectId = data.projectId;
+    if (!projectId) throw new Error("projectId is required");
 
-        const agent = createAgent<AgentState>({
-            name: "Code writer",
-            system: PROMPT,
-            model: anthropic({
-                model: "claude-haiku-4-5",
-                defaultParameters: { max_tokens: 16000 },
-            }),
-
-            tools: [
-                createTool({
-                    name: "terminal",
-                    description: "use the terminal to run commands",
-                    parameters: z.object({
-                        commands: z.string(),
-                    }),
-                    handler: async ({ commands }, { step }) => {
-                        return await step?.run("terminal", async () => {
-                            const buffers = { stdout: "", stderr: "" };
-                            try {
-                                const sandbox = await getSandbox(sandboxId);
-                                const result = await sandbox.commands.run(commands, {
-                                    onStdout: (data: string) => { buffers.stdout += data; },
-                                    onStderr: (data: string) => { buffers.stderr += data; },
-                                });
-                                return result;
-                            } catch (e) {
-                                return String(e);
-                            }
-                        });
-                    },
-                }),
-                createTool({
-                    name: "createOrUpdateFiles",
-                    description: "create or modify files in the sandbox",
-                    parameters: z.object({
-                        files: z.array(z.object({
-                            path: z.string(),
-                            content: z.string(),
-                        })),
-                    }),
-                    handler: async ({ files }, { step, network }: Tool.Options<AgentState>) => {
-                        console.log(`[createOrUpdateFiles] received ${files?.length ?? 0} files:`, files?.map(f => f.path));
-                        const newFiles = await step?.run("createOrUpdateFiles", async () => {
-                            try {
-                                const updatedFiles = network?.state.data.files || {};
-                                const sandbox = await getSandbox(sandboxId);
-                                for (const file of files) {
-                                    // Claude sometimes drops the opening quote of "use client" 
-                                    // when it's the first thing in a file content string
-                                    const content = file.content.startsWith('use client')
-                                        ? `"use client"` + file.content.slice('use client'.length)
-                                        : file.content;
-                                    console.log(`[write] ${file.path} first 30 chars:`, JSON.stringify(content.slice(0, 30)));
-                                    await sandbox.files.write(file.path, content);
-                                    updatedFiles[file.path] = content;
-                                }
-                                if (network) network.state.data.files = updatedFiles;
-                                return updatedFiles;
-                            } catch (e) {
-                                return String(e);
-                            }
-                        });
-                        if (typeof newFiles === "object") {
-                            network.state.data.files = newFiles;
-                        }
-                    },
-                }),
-                createTool({
-                    name: "readFiles",
-                    description: "Read the contents of a file",
-                    parameters: z.object({
-                        files: z.array(z.string()),
-                    }),
-                    handler: async ({ files }, { step }) => {
-                        return await step?.run("readFiles", async () => {
-                            try {
-                                const sandbox = await getSandbox(sandboxId);
-                                const contents: { path: string; content: string }[] = [];
-                                for (const file of files) {
-                                    const content = await sandbox.files.read(file)
-                                    contents.push({ path: file, content });
-                                }
-                                return JSON.stringify(contents);
-                            } catch (e) {
-                                return String(e);
-                            }
-                        });
-                    },
-                })
-            ],
-            lifecycle: {
-                onResponse: async ({ result, network }) => {
-                    const iter = network?.state.results.length ?? 0;
-                    console.log(`[agent iter ${iter}] output:`, JSON.stringify(result.output, null, 2));
-                    const lastAssistantmessagetext = lastAssistantTextMessageContent(result);
-                    if (lastAssistantmessagetext && network) {
-                        if (lastAssistantmessagetext.includes("<task_summary>")) {
-                            network.state.data.summary = lastAssistantmessagetext;
-                        }
-                    }
-                    return result;
-
-                }
-            }
-        });
-
-        const network = createNetwork<AgentState>({
-            name: "coding-agent-network",
-            agents: [agent],
-            maxIter: 15,
-            defaultState: state,
-            defaultRouter: ({ network }) => {
-                const iter = network.state.results.length;
-                const lastResult = network.state.results.at(-1);
-                console.log(`[router] iteration ${iter}, last output:`, lastResult?.output.map(m => m.type).join(", "));
-                if (!lastResult) return agent;
-                const summary = getLastAssistantMessage(lastResult);
-                if (summary?.includes("<task_summary>")) return undefined;
-                return agent;
-            },
-        });
- const promptText = event.data.text || event.data.value || "";
- const result = await network.run(promptText, { state });
-
-    const fragmentTitleGenerator = createAgent({
-      name: "fragment-title-generator",
-      description: "A fragment title generator",
-      system: FRAGMENT_TITLE_PROMPT,
-      model: anthropic({
-                model: "claude-haiku-4-5",
-                defaultParameters: { max_tokens: 16000 },
-            }),
-    })
-
-    const responseGenerator = createAgent({
-      name: "response-generator",
-      description: "A response generator",
-      system: RESPONSE_PROMPT,
-model: anthropic({
-                model: "claude-haiku-4-5",
-                defaultParameters: { max_tokens: 16000 },
-            }),
+    const context = await step.run("load-context", async () => {
+      const latest = await prisma.fragment.findFirst({
+        where: { message: { projectId } },
+        orderBy: { createdAt: "desc" },
+      });
+      const project = await prisma.project.findUnique({ where: { id: projectId } });
+      return {
+        previousSpec: latest?.siteSpec ?? project?.siteSpec ?? null,
+        previousFiles: asFiles(latest?.files),
+        sandboxId: project?.sandboxId ?? null,
+        version: (latest?.version ?? 0) + 1,
+      };
     });
 
-    const { 
-      output: fragmentTitleOuput
-    } = await fragmentTitleGenerator.run(result.state.data.summary);
-    const { 
-      output: responseOutput
-    } = await responseGenerator.run(result.state.data.summary);
+    const planned = await step.run("plan", async () => {
+      const previous = asSpec(context.previousSpec);
+      const resolved = await resolvePlan(promptText, previous);
+      return {
+        spec: resolved.spec,
+        source: resolved.source,
+        modelUsed: resolved.modelUsed,
+      };
+    });
 
-    const isError = !result.state.data.summary || Object.keys(result.state.data.files || {}).length === 0;
-        const sandboxUrl = await step.run("get-sandbox-url", async () => {
-            const sandbox = await getSandbox(sandboxId);
-            const host = sandbox.getHost(3000);
-            return `https://${host}`;
+    const spec = asSpec(planned.spec);
+    if (!spec) throw new Error("Planner returned a spec that failed validation");
+
+    if (planned.source === "unchanged") {
+      await step.run("save-unchanged", async () => {
+        await refundOnce({
+          eventId: event.id ?? "",
+          userId: data.userId,
+          projectId,
+          isPro: Boolean(data.isPro),
         });
-
-
-        await step.run("save-summary", async () => {
-
-            if (isError) {
-                return await prisma.message.create({
-                    data: {
-                        projectId: event.data.projectId,
-                        content: "An error occurred, but no summary was provided.",
-                        role: "ASSISTANT",
-                        type: "ERROR",
-                    },
-                });
-            }
-            return await prisma.message.create({
-                data: {
-                    projectId: event.data.projectId,
-                    content: parseAgentOutput(responseOutput),
-                    role: "ASSISTANT",
-                    type: "RESULT",
-                    fragment: {
-                        create: {
-                            sandboxUrl: sandboxUrl,
-                            title: parseAgentOutput(fragmentTitleOuput),
-                            files: result.state.data.files,
-                        }
-                    }
-                },
-            })
+        await prisma.message.create({
+          data: {
+            projectId,
+            content: UNCHANGED_COPY,
+            role: "ASSISTANT",
+            type: "RESULT",
+          },
         });
-
-        return {
-            url: sandboxUrl,
-            title: "Fragment",
-            files: result.state.data.files,
-            summary: result.state.data.summary
-        }
-
+      });
+      return { source: "unchanged" };
     }
+
+    let files = mergePersistedCustom(assembleSite(spec), context.previousFiles, spec.gaps);
+    const missing = spec.gaps.filter((gap) => !files[`components/custom/${gap.id}.tsx`]);
+    let liveSandboxUrl: string | null = null;
+    let sandboxId = context.sandboxId;
+    let gapNote = "";
+
+    if (missing.length > 0) {
+      if (!process.env.ANTHROPIC_API_KEY || !process.env.E2B_API_KEY) {
+        gapNote = " A custom section was skipped because the planner key or sandbox key is not set.";
+      } else {
+        try {
+          sandboxId = await step.run("sandbox", async () => openSandbox(context.sandboxId));
+          await step.run("write-assembled", async () => {
+            await writeFiles(sandboxId!, files);
+            await ensureAnimationLibs(sandboxId!);
+          });
+          files = await runGapAgent(sandboxId!, files, missing);
+          liveSandboxUrl = await step.run("sandbox-url", async () => sandboxHost(sandboxId!));
+        } catch (error) {
+          gapNote = " The custom section could not be built, so the library sections were kept.";
+          console.error("gap fill skipped", error instanceof Error ? error.message : error);
+        }
+      }
+    }
+
+    await step.run("save", async () => {
+      const message = await prisma.message.create({
+        data: {
+          projectId,
+          content: `${replyFromSpec(spec, planned.source)}${gapNote}`,
+          role: "ASSISTANT",
+          type: "RESULT",
+          fragment: {
+            create: {
+              sandboxUrl: "pending",
+              liveSandboxUrl,
+              title: titleFromSpec(spec),
+              files,
+              siteSpec: spec,
+              version: context.version,
+            },
+          },
+        },
+        include: { fragment: true },
+      });
+      const fragmentId = message.fragment?.id;
+      if (fragmentId) {
+        await prisma.fragment.update({
+          where: { id: fragmentId },
+          data: { sandboxUrl: `/preview/${fragmentId}` },
+        });
+      }
+      await prisma.project.update({
+        where: { id: projectId },
+        data: {
+          siteSpec: spec,
+          sandboxId,
+          ...(context.version === 1 ? { name: spec.brief.name } : {}),
+        },
+      });
+      return { fragmentId };
+    });
+
+    return { source: planned.source, modelUsed: planned.modelUsed, title: titleFromSpec(spec) };
+  },
 );
+
+export const bootPreviewFunction = inngest.createFunction(
+  {
+    id: "boot-preview",
+    retries: 0,
+    triggers: [{ event: "preview/boot" }],
+  },
+  async ({ event, step }) => {
+    const fragmentId = String(event.data.fragmentId || "");
+    const projectId = String(event.data.projectId || "");
+    const sandboxId = await step.run("sandbox", async () => {
+      const project = await prisma.project.findUnique({ where: { id: projectId } });
+      return openSandbox(project?.sandboxId ?? null);
+    });
+    await step.run("write", async () => {
+      const fragment = await prisma.fragment.findUnique({ where: { id: fragmentId } });
+      if (!fragment) throw new Error("Fragment not found");
+      await writeFiles(sandboxId, asFiles(fragment.files));
+      await ensureAnimationLibs(sandboxId);
+    });
+    const url = await step.run("url", async () => sandboxHost(sandboxId));
+    await step.run("save-url", async () => {
+      await prisma.fragment.update({ where: { id: fragmentId }, data: { liveSandboxUrl: url } });
+      await prisma.project.update({ where: { id: projectId }, data: { sandboxId } });
+    });
+    return { url };
+  },
+);
+
+async function runGapAgent(sandboxId: string, seedFiles: Record<string, string>, gaps: Gap[]) {
+  const state = createState<AgentState>({ summary: "", files: { ...seedFiles } }, { messages: [] as Message[] });
+  const agent = createAgent<AgentState>({
+    name: "Gap filler",
+    system: GAP_PROMPT,
+    model: anthropic({
+      model: "claude-haiku-4-5",
+      defaultParameters: { max_tokens: 8000 },
+    }),
+    tools: [
+      createTool({
+        name: "terminal",
+        description: "Run a command in the sandbox",
+        parameters: z.object({ command: z.string() }),
+        handler: async ({ command }, { step: toolStep }) => {
+          return toolStep?.run("terminal", async () => {
+            try {
+              const sandbox = await getSandbox(sandboxId);
+              return await sandbox.commands.run(command, { timeoutMs: 60_000 });
+            } catch (error) {
+              return error instanceof Error ? error.message : String(error);
+            }
+          });
+        },
+      }),
+      createTool({
+        name: "createOrUpdateFiles",
+        description: "Create or modify files in the sandbox",
+        parameters: z.object({
+          files: z.array(z.object({ path: z.string(), content: z.string() })),
+        }),
+        handler: async ({ files: writes }, { step: toolStep, network }: Tool.Options<AgentState>) => {
+          const updated = await toolStep?.run("createOrUpdateFiles", async () => {
+            const next = { ...seedFiles, ...(network?.state.data.files || {}) };
+            const sandbox = await getSandbox(sandboxId);
+            for (const file of writes) {
+              const content = file.content.startsWith("use client")
+                ? `"use client"${file.content.slice("use client".length)}`
+                : file.content;
+              await sandbox.files.write(file.path, content);
+              next[file.path] = content;
+            }
+            return next;
+          });
+          if (updated && typeof updated === "object" && network) {
+            network.state.data.files = updated as Record<string, string>;
+          }
+          return updated;
+        },
+      }),
+      createTool({
+        name: "readFiles",
+        description: "Read files from the sandbox",
+        parameters: z.object({ files: z.array(z.string()) }),
+        handler: async ({ files: paths }, { step: toolStep }) => {
+          return toolStep?.run("readFiles", async () => {
+            const sandbox = await getSandbox(sandboxId);
+            const contents = [];
+            for (const filePath of paths) {
+              contents.push({ path: filePath, content: await sandbox.files.read(filePath) });
+            }
+            return JSON.stringify(contents);
+          });
+        },
+      }),
+    ],
+    lifecycle: {
+      onResponse: async ({ result, network }) => {
+        const text = lastAssistantTextMessageContent(result);
+        if (text?.includes("<task_summary>") && network) {
+          network.state.data.summary = text;
+        }
+        return result;
+      },
+    },
+  });
+
+  const network = createNetwork<AgentState>({
+    name: "gap-fill",
+    agents: [agent],
+    maxIter: 4,
+    defaultState: state,
+    defaultRouter: ({ network: net }) => {
+      const summary = net.state.data.summary;
+      if (summary?.includes("<task_summary>")) return undefined;
+      return agent;
+    },
+  });
+
+  const request = gaps.map((gap) => `${gap.id}: ${gap.brief}`).join("\n");
+  const result = await network.run(`Add only these custom sections:\n${request}`, { state });
+  const written = result.state.data.files;
+  return written && Object.keys(written).length > 0 ? written : seedFiles;
+}
+
+function asFiles(value: unknown): Record<string, string> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const files: Record<string, string> = {};
+  for (const [filePath, content] of Object.entries(value)) {
+    if (typeof content === "string") files[filePath] = content;
+  }
+  return files;
+}
+
+function asSpec(value: unknown): SiteSpec | null {
+  const validated = validateSiteSpec(value);
+  return validated.ok ? validated.spec : null;
+}
