@@ -24,7 +24,7 @@ const formSchema = z.object({
     .max(10000, { message: "Value is too long" }),
 })
 
-export const ProjectForm = () => {
+export const ProjectForm = ({ appearance = "default" }: { appearance?: "default" | "ink" }) => {
   const router = useRouter();
   const trpc = useTRPC();
   const clerk = useClerk();
@@ -83,7 +83,10 @@ export const ProjectForm = () => {
         <form
           onSubmit={form.handleSubmit(onSubmit)}
           className={cn(
-            "relative border p-4 pt-1 rounded-xl bg-sidebar dark:bg-sidebar transition-all",
+            "relative border p-4 pt-1 rounded-xl transition-all",
+            appearance === "ink"
+              ? "border-white/15 bg-white/5 text-[#f3ecdf]"
+              : "bg-sidebar dark:bg-sidebar",
             isFocused && "shadow-xs",
           )}
         >
@@ -98,8 +101,11 @@ export const ProjectForm = () => {
                 onBlur={() => setIsFocused(false)}
                 minRows={2}
                 maxRows={8}
-                className="pt-4 resize-none border-none w-full outline-none bg-transparent"
-                placeholder="What would you like to build?"
+                className={cn(
+                  "pt-4 resize-none border-none w-full outline-none bg-transparent",
+                  appearance === "ink" && "placeholder:text-white/40",
+                )}
+                placeholder="A warm animated site for a neighborhood coffee bar"
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
                     e.preventDefault();
@@ -137,7 +143,7 @@ export const ProjectForm = () => {
               key={template.title}
               variant="outline"
               size="sm"
-              className="bg-white dark:bg-sidebar"
+              className={appearance === "ink" ? "border-white/15 bg-transparent text-[#f3ecdf] hover:bg-white/10" : "bg-white dark:bg-sidebar"}
               onClick={() => onSelect(template.prompt)}
             >
               {template.emoji} {template.title}

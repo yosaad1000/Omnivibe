@@ -85,7 +85,7 @@ export const ProjectView = ({ projectId }: Props) => {
       )}
 
       <TabsContent value="preview" className="flex-1 min-h-0 m-0 overflow-hidden">
-        {!!activeFragment && <FragmentWeb data={activeFragment} />}
+        {!!activeFragment && <FragmentWeb data={activeFragment} projectId={projectId} />}
       </TabsContent>
       <TabsContent value="code" className="flex-1 min-h-0 m-0 overflow-hidden">
         {!!activeFragment?.files && (

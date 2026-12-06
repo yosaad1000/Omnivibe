@@ -35,14 +35,15 @@ export const MessagesContainer = ({
       (message) => message.role === "ASSISTANT"
     );
 
-    if (
-      lastAssistantMessage?.fragment &&
-      lastAssistantMessage.id !== lastAssistantMessageIdRef.current
-    ) {
-      setActiveFragment(lastAssistantMessage.fragment);
+    if (!lastAssistantMessage?.fragment) return;
+    const fragment = lastAssistantMessage.fragment;
+    const isNew = lastAssistantMessage.id !== lastAssistantMessageIdRef.current;
+    const sandboxChanged = fragment.liveSandboxUrl !== activeFragment?.liveSandboxUrl;
+    if (isNew || (fragment.id === activeFragment?.id && sandboxChanged)) {
+      setActiveFragment(fragment);
       lastAssistantMessageIdRef.current = lastAssistantMessage.id;
     }
-  }, [messages, setActiveFragment]);
+  }, [messages, setActiveFragment, activeFragment]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView();

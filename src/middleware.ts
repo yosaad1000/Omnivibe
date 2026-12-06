@@ -1,21 +1,12 @@
 import { clerkMiddleware } from '@clerk/nextjs/server';
 import { NextResponse } from 'next/server';
 
-const PUBLIC_PATHS = ['/sign-in', '/sign-up', '/api/inngest'];
-
-function isPublicRoute(pathname: string) {
-  return (
-    PUBLIC_PATHS.some((p) => pathname.startsWith(p)) ||
-    pathname.startsWith('/_next') ||
-    pathname.startsWith('/__clerk') ||
-    /\.[a-zA-Z0-9]+$/.test(pathname) // static files
-  );
-}
+import { isPublicPath } from '@/lib/public-routes';
 
 export default clerkMiddleware(async (auth, req) => {
   const { pathname } = req.nextUrl;
 
-  if (isPublicRoute(pathname)) {
+  if (isPublicPath(pathname)) {
     return NextResponse.next();
   }
 

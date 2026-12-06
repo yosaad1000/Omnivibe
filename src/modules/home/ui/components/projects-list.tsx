@@ -12,12 +12,15 @@ import { Button } from "@/components/ui/button";
 export const ProjectsList = () => {
   const trpc = useTRPC();
   const { user } = useUser();
-  const { data: projects } = useQuery(trpc.projects.getMany.queryOptions());
+  const { data: projects } = useQuery({
+    ...trpc.projects.getMany.queryOptions(),
+    enabled: !!user,
+  });
 
   if (!user) return null;
 
   return (
-    <div className="w-full bg-white dark:bg-sidebar rounded-xl p-8 border flex flex-col gap-y-6 sm:gap-y-4">
+    <div className="w-full rounded-xl p-8 border border-white/10 bg-white/5 flex flex-col gap-y-6 sm:gap-y-4">
       <h2 className="text-2xl font-semibold">
         {user?.firstName}&apos;s Omnivibes
       </h2>

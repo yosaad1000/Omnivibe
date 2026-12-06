@@ -1,4 +1,6 @@
 # This is a config for E2B sandbox template.
+# Rebuild after changing the Dockerfile: `npx e2b template build` from this directory.
+# Point Omnivibe at the result with E2B_TEMPLATE if the name changes.
 # You can use template ID (f11ler9fxcjdofsvcpa4) or template name (vibe-nextjs-test3) to create a sandbox:
 
 # Python SDK
