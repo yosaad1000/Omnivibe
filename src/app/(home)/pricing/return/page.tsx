@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useCallback, useEffect, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
@@ -44,9 +44,13 @@ const VerifyOrderContent = () => {
   const [isLoading, setIsLoading] = useState(true);
   const [result, setResult] = useState<VerifyResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const requestIdRef = useRef(0);
 
   const verifyOrder = useCallback(async () => {
+    const requestId = ++requestIdRef.current;
+
     if (!orderId) {
+      setResult(null);
       setError("Missing order_id in return URL.");
       setIsLoading(false);
       return;
@@ -64,26 +68,34 @@ const VerifyOrderContent = () => {
         },
       );
 
-      const data = (await response.json().catch(() => ({}))) as VerifyResponse;
+      const data = (await response.json().catch(() => ({}))) as Partial<VerifyResponse>;
 
-      if (!response.ok) {
+      if (requestId !== requestIdRef.current) return;
+
+      if (!response.ok || typeof data?.status !== "string" || !data.status.trim()) {
+        setResult(null);
         setError(data?.error || "Could not verify payment status.");
         return;
       }
 
-      setResult(data);
+      const verified = data as VerifyResponse;
+      setResult(verified);
 
-      if (data.status === "PAID" || data.plan === "PRO") {
+      if (verified.status.toUpperCase() === "PAID") {
         await queryClient.invalidateQueries(trpc.usage.status.queryOptions());
       }
     } catch (err) {
+      if (requestId !== requestIdRef.current) return;
+      setResult(null);
       setError(
         err instanceof Error
           ? err.message
           : "Network error while verifying payment.",
       );
     } finally {
-      setIsLoading(false);
+      if (requestId === requestIdRef.current) {
+        setIsLoading(false);
+      }
     }
   }, [orderId, queryClient, trpc]);
 
@@ -128,8 +140,9 @@ const VerifyOrderContent = () => {
     );
   }
 
-  const isPaid = result?.status === "PAID" || result?.plan === "PRO";
-  const isPending = result?.status === "PENDING";
+  const normalizedStatus = result?.status?.toUpperCase();
+  const isPaid = normalizedStatus === "PAID";
+  const isPending = normalizedStatus === "PENDING";
 
   return (
     <Card className="max-w-md w-full shadow-none">
@@ -202,9 +215,9 @@ const VerifyOrderContent = () => {
           </Button>
         ) : isPending ? (
           <>
-            <Button className="w-full" onClick={verifyOrder}>
+            <Button className="w-full" onClick={verifyOrder} disabled={isLoading}>
               <RefreshCwIcon className="size-4" />
-              Check Status Again
+              Check again
             </Button>
             <Button asChild variant="outline" className="w-full">
               <Link href="/pricing">Back to Pricing</Link>

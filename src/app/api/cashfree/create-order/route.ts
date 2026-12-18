@@ -13,11 +13,18 @@ import {
 
 function resolveAppUrl(req: Request): string {
   const configured = process.env.NEXT_PUBLIC_APP_URL?.trim();
-  if (configured) {
-    return configured.replace(/\/+$/, "");
+  const resolved = (configured || new URL(req.url).origin).replace(/\/+$/, "");
+
+  try {
+    const parsed = new URL(resolved);
+    if (parsed.host.toLowerCase() === "www.omnivibe.in") {
+      return "https://omnivibe.in";
+    }
+  } catch {
+    // Leave unparseable URL as-is
   }
-  const url = new URL(req.url);
-  return url.origin.replace(/\/+$/, "");
+
+  return resolved;
 }
 
 export async function POST(req: Request) {
