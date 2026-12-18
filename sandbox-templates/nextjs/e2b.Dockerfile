@@ -20,6 +20,9 @@ RUN npm install tw-animate-css
 # Ensure clsx and tailwind-merge are installed (required by lib/utils.ts)
 RUN npm install clsx tailwind-merge
 
+# Pre-install 3D website and animation stack (legacy-peer-deps for React 19 compatibility)
+RUN npm install three @types/three @react-three/fiber @react-three/drei framer-motion --legacy-peer-deps
+
 # Move the Nextjs app to the home directory and remove the nextjs-app directory
 RUN mv /home/user/nextjs-app/* /home/user/ && rm -rf /home/user/nextjs-app
 

@@ -76,6 +76,7 @@ export const MessageForm = ({ projectId }: Props) => {
         <Usage
           points={usage.remainingPoints}
           msBeforeNext={usage.msBeforeNext}
+          plan={usage.plan}
         />
       )}
       <form

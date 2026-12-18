@@ -67,3 +67,42 @@ model Usage {
   points Int
   expire DateTime?
 }
+
+enum PlanTier {
+  FREE
+  PRO
+}
+
+enum PaymentStatus {
+  PENDING
+  PAID
+  FAILED
+  EXPIRED
+  CANCELLED
+}
+
+model UserPlan {
+  userId     String    @id
+  plan       PlanTier  @default(FREE)
+  upgradedAt DateTime?
+  paymentId  String?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+}
+
+model Payment {
+  id               String        @id @default(uuid())
+  orderId          String        @unique
+  cfOrderId        String?
+  paymentSessionId String?
+  userId           String
+  amount           Int
+  currency         String        @default("INR")
+  status           PaymentStatus @default(PENDING)
+  plan             PlanTier      @default(PRO)
+  rawEvent         Json?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  @@index([userId])
+}

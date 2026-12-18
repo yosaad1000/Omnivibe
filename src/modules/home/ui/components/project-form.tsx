@@ -99,7 +99,7 @@ export const ProjectForm = () => {
                 minRows={2}
                 maxRows={8}
                 className="pt-4 resize-none border-none w-full outline-none bg-transparent"
-                placeholder="What would you like to build?"
+                placeholder="Describe the 3D website you want to build (scene, lighting, mood, sections)..."
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
                     e.preventDefault();
@@ -131,18 +131,33 @@ export const ProjectForm = () => {
             </Button>
           </div>
         </form>
-        <div className="flex-wrap justify-center gap-2 hidden md:flex max-w-3xl">
-          {PROJECT_TEMPLATES.map((template) => (
-            <Button 
-              key={template.title}
-              variant="outline"
-              size="sm"
-              className="bg-white dark:bg-sidebar"
-              onClick={() => onSelect(template.prompt)}
-            >
-              {template.emoji} {template.title}
-            </Button>
-          ))}
+        <div className="space-y-2">
+          <p className="text-xs font-medium text-muted-foreground text-center">
+            Curated 3D website presets
+          </p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
+            {PROJECT_TEMPLATES.map((template) => (
+              <button
+                key={template.title}
+                type="button"
+                onClick={() => onSelect(template.prompt)}
+                className="group text-left rounded-lg border bg-white dark:bg-sidebar p-3 hover:border-primary/60 hover:bg-accent/50 transition-colors"
+              >
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <span className="text-sm font-medium flex items-center gap-1.5">
+                    <span>{template.emoji}</span>
+                    <span>{template.title}</span>
+                  </span>
+                  <span className="text-[10px] uppercase tracking-wider text-muted-foreground group-hover:text-primary">
+                    {template.category}
+                  </span>
+                </div>
+                <p className="text-xs text-muted-foreground line-clamp-2">
+                  {template.description}
+                </p>
+              </button>
+            ))}
+          </div>
         </div>
       </section>
     </Form>

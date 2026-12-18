@@ -19,8 +19,9 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Omnivibe",
-  description: "Create apps and websites by chatting with AI",
+  title: "Omnivibe — End-to-End 3D Websites Maker",
+  description:
+    "Create interactive Three.js, React Three Fiber, and Next.js 3D websites by chatting with AI.",
 };
 
 export default function RootLayout({
