@@ -4,7 +4,7 @@ import { generateSlug } from "random-word-slugs";
 import { prisma } from "@/lib/db";
 import { TRPCError } from "@trpc/server";
 import { inngest } from "@/inngest/client";
-import { consumeCredits } from "@/lib/usage";
+import { consumeCreditsOrByok } from "@/lib/usage";
 import { protectedProcedure, createTRPCRouter } from "@/trpc/init";
 
 export const ProjectsRouter = createTRPCRouter({
@@ -48,9 +48,18 @@ export const ProjectsRouter = createTRPCRouter({
       }),
     )
     .mutation(async ({ input, ctx }) => {
+      let executionMode: "HOSTED_PRO" | "BYOK" | "HOSTED_FREE";
       try {
-        await consumeCredits();
+        const consumed = await consumeCreditsOrByok(ctx.auth.userId);
+        executionMode = consumed.executionMode;
       } catch (error) {
+        if (error instanceof Error && error.message === "BYOK_KEY_REQUIRED") {
+          throw new TRPCError({
+            code: "PRECONDITION_FAILED",
+            message:
+              "Your free credits are used up. Add your API key in BYOK Settings to keep generating.",
+          });
+        }
         if (error instanceof Error) {
           throw new TRPCError({ code: "BAD_REQUEST", message: "Something went wrong" });
         } else {
@@ -82,6 +91,8 @@ export const ProjectsRouter = createTRPCRouter({
         data: {
           value: input.value,
           projectId: createdProject.id,
+          userId: ctx.auth.userId,
+          executionMode,
         },
       });
 

@@ -3,10 +3,11 @@ import { auth } from "@clerk/nextjs/server";
 
 import { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/db";
-import { getUserPlan } from "@/lib/usage";
+import { getUserEntitlement } from "@/lib/usage";
 import {
   fetchCashfreeOrder,
   isCashfreeConfigured,
+  unlockUserByok,
   upgradeUserToPro,
 } from "@/lib/cashfree";
 
@@ -39,10 +40,18 @@ export async function GET(req: Request) {
     }
 
     if (payment.status === "PAID") {
-      const { plan } = await getUserPlan(userId);
+      if (payment.productType === "BYOK_LIFETIME") {
+        await unlockUserByok(userId, orderId, payment.cfOrderId);
+      } else {
+        await upgradeUserToPro(userId, orderId, payment.cfOrderId);
+      }
+
+      const entitlement = await getUserEntitlement(userId);
       return NextResponse.json({
         status: "PAID",
-        plan,
+        plan: entitlement.plan,
+        byokUnlocked: entitlement.byokUnlocked,
+        productType: payment.productType,
         orderId: payment.orderId,
         amount: payment.amount,
         currency: payment.currency,
@@ -52,8 +61,7 @@ export async function GET(req: Request) {
     if (!isCashfreeConfigured()) {
       return NextResponse.json(
         {
-          error:
-            "Cashfree credentials are not configured on the server.",
+          error: "Cashfree credentials are not configured on the server.",
         },
         { status: 503 },
       );
@@ -64,10 +72,18 @@ export async function GET(req: Request) {
     const rawEvent = cfOrder as unknown as Prisma.InputJsonValue;
 
     if (orderStatus === "PAID") {
-      await upgradeUserToPro(userId, orderId, cfOrder.cf_order_id, rawEvent);
+      if (payment.productType === "BYOK_LIFETIME") {
+        await unlockUserByok(userId, orderId, cfOrder.cf_order_id, rawEvent);
+      } else {
+        await upgradeUserToPro(userId, orderId, cfOrder.cf_order_id, rawEvent);
+      }
+
+      const entitlement = await getUserEntitlement(userId);
       return NextResponse.json({
         status: "PAID",
-        plan: "PRO",
+        plan: entitlement.plan,
+        byokUnlocked: entitlement.byokUnlocked,
+        productType: payment.productType,
         orderId: payment.orderId,
         amount: payment.amount,
         currency: payment.currency,
@@ -96,11 +112,13 @@ export async function GET(req: Request) {
       });
     }
 
-    const { plan } = await getUserPlan(userId);
+    const entitlement = await getUserEntitlement(userId);
 
     return NextResponse.json({
       status: nextStatus,
-      plan,
+      plan: entitlement.plan,
+      byokUnlocked: entitlement.byokUnlocked,
+      productType: payment.productType,
       orderId: payment.orderId,
       amount: payment.amount,
       currency: payment.currency,

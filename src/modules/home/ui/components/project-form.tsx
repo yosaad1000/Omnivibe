@@ -57,6 +57,10 @@ export const ProjectForm = () => {
       if (error.data?.code === "TOO_MANY_REQUESTS") {
         router.push("/pricing");
       }
+
+      if (error.data?.code === "PRECONDITION_FAILED") {
+        router.push("/pricing#byok");
+      }
     },
   }));
   

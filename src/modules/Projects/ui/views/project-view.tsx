@@ -10,6 +10,7 @@ import {
   CodeIcon,
   CrownIcon,
   DownloadIcon,
+  KeyRoundIcon,
   Loader2Icon,
   LockIcon,
 } from "lucide-react";
@@ -358,7 +359,9 @@ export const ProjectView = ({ projectId }: Props) => {
   const isMobile = useIsMobile();
 
   const { data: usage } = useQuery(trpc.usage.status.queryOptions());
-  const isPro = usage?.plan === "PRO";
+  const isPro = Boolean(usage?.hasActivePro || usage?.plan === "PRO");
+  const byokUnlocked = Boolean(usage?.byokUnlocked);
+  const canExportZip = Boolean(usage?.canExportZip || isPro || byokUnlocked);
 
   const fragmentFiles =
     activeFragment?.files &&
@@ -369,8 +372,10 @@ export const ProjectView = ({ projectId }: Props) => {
   const hasFiles = !!fragmentFiles && Object.keys(fragmentFiles).length > 0;
 
   const handleExportZip = async () => {
-    if (!isPro) {
-      toast.info("Upgrade to Pro to export full project source code as ZIP.");
+    if (!canExportZip) {
+      toast.info(
+        "Upgrade to Pro or unlock Lifetime BYOK to export full project source code as ZIP.",
+      );
       return;
     }
 
@@ -474,7 +479,7 @@ export const ProjectView = ({ projectId }: Props) => {
         </TabsList>
 
         <div className="ml-auto flex items-center gap-x-1.5 sm:gap-x-2 shrink-0">
-          {isPro ? (
+          {canExportZip ? (
             <Button
               size="sm"
               variant="outline"
@@ -499,9 +504,9 @@ export const ProjectView = ({ projectId }: Props) => {
               size="sm"
               variant="outline"
               className="shrink-0 px-2 sm:px-3"
-              title="Upgrade to Pro for 1-click ZIP export"
+              title="Upgrade to Pro or Lifetime BYOK for 1-click ZIP export"
             >
-              <Link href="/pricing" aria-label="Export ZIP (Pro)">
+              <Link href="/pricing" aria-label="Export ZIP (Pro or BYOK)">
                 <LockIcon className="w-3.5 h-3.5" />
                 <span>
                   <span className="hidden sm:inline">Export </span>ZIP
@@ -517,6 +522,16 @@ export const ProjectView = ({ projectId }: Props) => {
             <Badge className="hidden md:inline-flex gap-1 bg-primary/15 text-primary border border-primary/30 hover:bg-primary/20">
               <CrownIcon className="size-3" /> Pro
             </Badge>
+          ) : byokUnlocked ? (
+            <Link href="/pricing#byok" className="hidden md:inline-flex">
+              <Badge
+                variant="outline"
+                className="gap-1 border-primary/30 bg-primary/10 text-primary hover:bg-primary/20"
+              >
+                <KeyRoundIcon className="size-3" />
+                {usage?.hasByokKey ? "BYOK" : "Add BYOK Key"}
+              </Badge>
+            </Link>
           ) : (
             <Button asChild size="sm" variant="default" className="hidden md:flex">
               <Link href="/pricing">

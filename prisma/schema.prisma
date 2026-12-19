@@ -82,12 +82,26 @@ enum PaymentStatus {
 }
 
 model UserPlan {
-  userId     String    @id
-  plan       PlanTier  @default(FREE)
-  upgradedAt DateTime?
-  paymentId  String?
-  createdAt  DateTime  @default(now())
-  updatedAt  DateTime  @updatedAt
+  userId                String    @id
+  plan                  PlanTier  @default(FREE)
+  upgradedAt            DateTime?
+  paymentId             String?
+  byokUnlocked          Boolean   @default(false)
+  byokUnlockedAt        DateTime?
+  proSubscriptionId     String?
+  proSubscriptionStatus String?
+  proCurrentPeriodEnd   DateTime?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+}
+
+model UserApiKey {
+  userId       String   @id
+  provider     String   @default("anthropic")
+  encryptedKey String
+  keyHint      String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
 }
 
 model Payment {
@@ -100,9 +114,12 @@ model Payment {
   currency         String        @default("INR")
   status           PaymentStatus @default(PENDING)
   plan             PlanTier      @default(PRO)
+  productType      String        @default("BYOK_LIFETIME")
+  subscriptionId   String?
   rawEvent         Json?
   createdAt        DateTime      @default(now())
   updatedAt        DateTime      @updatedAt
 
   @@index([userId])
+  @@index([subscriptionId])
 }

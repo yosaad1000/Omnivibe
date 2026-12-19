@@ -4,7 +4,7 @@ import { TRPCError } from "@trpc/server";
 import { prisma } from "@/lib/db";
 import { inngest } from "@/inngest/client";
 import { protectedProcedure, createTRPCRouter } from "@/trpc/init";
-import { consumeCredits } from "@/lib/usage";
+import { consumeCreditsOrByok } from "@/lib/usage";
 
 export const messagesRouter = createTRPCRouter({
   getMany: protectedProcedure
@@ -52,9 +52,18 @@ export const messagesRouter = createTRPCRouter({
         throw new TRPCError({ code: "NOT_FOUND", message: "Project not found" });
       }
 
+      let executionMode: "HOSTED_PRO" | "BYOK" | "HOSTED_FREE";
       try {
-        await consumeCredits();
+        const consumed = await consumeCreditsOrByok(ctx.auth.userId);
+        executionMode = consumed.executionMode;
       } catch (error) {
+        if (error instanceof Error && error.message === "BYOK_KEY_REQUIRED") {
+          throw new TRPCError({
+            code: "PRECONDITION_FAILED",
+            message:
+              "Your free credits are used up. Add your API key in BYOK Settings to keep generating.",
+          });
+        }
         if (error instanceof Error) {
           throw new TRPCError({ code: "BAD_REQUEST", message: "Something went wrong" });
         } else {
@@ -79,6 +88,8 @@ export const messagesRouter = createTRPCRouter({
         data: {
           value: input.value,
           projectId: input.projectId,
+          userId: ctx.auth.userId,
+          executionMode,
         },
       });
 

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import Image from "next/image";
-import { CrownIcon } from "lucide-react";
+import { CrownIcon, KeyRoundIcon } from "lucide-react";
 import { Show, SignInButton, SignUpButton, useUser } from "@clerk/nextjs";
 import { useQuery } from "@tanstack/react-query";
 
@@ -23,13 +23,14 @@ export const Navbar = () => {
     enabled: !!isSignedIn,
   });
 
-  const isPro = usage?.plan === "PRO";
+  const isPro = Boolean(usage?.hasActivePro || usage?.plan === "PRO");
+  const byokUnlocked = Boolean(usage?.byokUnlocked);
 
   return (
     <nav
       className={cn(
         "p-4 bg-transparent fixed top-0 left-0 right-0 z-50 transition-all duration-200 border-b border-transparent",
-        isScrolled && "bg-background/95 backdrop-blur-sm border-border"
+        isScrolled && "bg-background/95 backdrop-blur-sm border-border",
       )}
     >
       <div className="max-w-5xl mx-auto w-full flex justify-between items-center">
@@ -48,19 +49,30 @@ export const Navbar = () => {
               </Button>
             </SignUpButton>
             <SignInButton>
-              <Button size="sm">
-                Sign in
-              </Button>
+              <Button size="sm">Sign in</Button>
             </SignInButton>
           </div>
         </Show>
         <Show when="signed-in">
-          <div className="flex items-center gap-3">
-            {isPro ? (
-              <Badge className="gap-1 bg-primary/15 text-primary border border-primary/30 hover:bg-primary/20">
-                <CrownIcon className="size-3" /> Pro
-              </Badge>
-            ) : (
+          <div className="flex items-center gap-2.5">
+            {isPro && (
+              <Link href="/pricing">
+                <Badge className="gap-1 bg-primary/15 text-primary border border-primary/30 hover:bg-primary/20">
+                  <CrownIcon className="size-3" /> Pro
+                </Badge>
+              </Link>
+            )}
+            {byokUnlocked && (
+              <Link href="/pricing#byok">
+                <Badge
+                  variant="outline"
+                  className="gap-1 border-primary/30 bg-primary/10 text-primary hover:bg-primary/20"
+                >
+                  <KeyRoundIcon className="size-3" /> BYOK
+                </Badge>
+              </Link>
+            )}
+            {!isPro && !byokUnlocked && (
               <Button asChild size="sm" variant="tertiary">
                 <Link href="/pricing">
                   <CrownIcon className="size-3.5" /> Upgrade

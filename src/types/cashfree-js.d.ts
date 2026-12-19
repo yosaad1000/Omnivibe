@@ -10,6 +10,13 @@ declare module "@cashfreepayments/cashfree-js" {
     [key: string]: unknown;
   }
 
+  export interface CashfreeSubscriptionsCheckoutOptions {
+    subsSessionId: string;
+    redirectTarget?: "_self" | "_blank" | "_modal" | "_top";
+    returnUrl?: string;
+    [key: string]: unknown;
+  }
+
   export interface CashfreeCheckoutResult {
     error?: {
       message?: string;
@@ -26,6 +33,9 @@ declare module "@cashfreepayments/cashfree-js" {
   export interface CashfreeInstance {
     checkout: (
       options: CashfreeCheckoutOptions,
+    ) => Promise<CashfreeCheckoutResult>;
+    subscriptionsCheckout: (
+      options: CashfreeSubscriptionsCheckoutOptions,
     ) => Promise<CashfreeCheckoutResult>;
   }
 

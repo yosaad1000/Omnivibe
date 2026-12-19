@@ -55,6 +55,10 @@ export const MessageForm = ({ projectId }: Props) => {
       if (error.data?.code === "TOO_MANY_REQUESTS") {
         router.push("/pricing");
       }
+
+      if (error.data?.code === "PRECONDITION_FAILED") {
+        router.push("/pricing#byok");
+      }
     },
   }));
   
@@ -77,6 +81,10 @@ export const MessageForm = ({ projectId }: Props) => {
           points={usage.remainingPoints}
           msBeforeNext={usage.msBeforeNext}
           plan={usage.plan}
+          hasActivePro={usage.hasActivePro}
+          byokUnlocked={usage.byokUnlocked}
+          hasByokKey={usage.hasByokKey}
+          byokProvider={usage.byokProvider}
         />
       )}
       <form

@@ -1,15 +1,144 @@
 import { inngest } from "./client";
-import { createAgent, createNetwork, anthropic, createTool, type Tool , type Message , createState} from "@inngest/agent-kit";
+import {
+    createAgent,
+    createNetwork,
+    anthropic,
+    gemini,
+    openai,
+    createTool,
+    type Tool,
+    type Message,
+    createState,
+} from "@inngest/agent-kit";
 import { Sandbox } from "e2b";
 import { prisma } from "@/lib/db";
+import { decryptSecret } from "@/lib/crypto";
+import { isProSubscriptionActive } from "@/lib/usage";
 import { z } from "zod";
-import { getSandbox, lastAssistantTextMessageContent, getLastAssistantMessage, parseAgentOutput } from "./utils";
-import { FRAGMENT_TITLE_PROMPT , PROMPT , RESPONSE_PROMPT } from "@/prompt";
+import {
+    getSandbox,
+    lastAssistantTextMessageContent,
+    getLastAssistantMessage,
+    parseAgentOutput,
+} from "./utils";
+import { FRAGMENT_TITLE_PROMPT, PROMPT, RESPONSE_PROMPT } from "@/prompt";
 import { SANDBOX_TIMEOUT } from "./types";
 
 interface AgentState {
     files: { [path: string]: string };
     summary: string;
+}
+
+function buildByokModel(provider: string, apiKey: string) {
+    switch (provider) {
+        case "gemini":
+            return gemini({
+                model: "gemini-2.5-flash",
+                apiKey,
+                defaultParameters: {
+                    generationConfig: { maxOutputTokens: 16000 },
+                },
+            });
+        case "openai":
+            return openai({
+                model: "gpt-4o-mini",
+                apiKey,
+                defaultParameters: { max_completion_tokens: 16000 },
+            });
+        case "anthropic":
+        default:
+            return anthropic({
+                model: "claude-haiku-4-5",
+                apiKey,
+                defaultParameters: { max_tokens: 16000 },
+            });
+    }
+}
+
+async function resolveAgentModel(eventData: {
+    projectId?: string;
+    userId?: string;
+    executionMode?: string;
+}) {
+    let resolvedUserId =
+        typeof eventData.userId === "string" && eventData.userId.trim()
+            ? eventData.userId.trim()
+            : undefined;
+
+    if (!resolvedUserId && eventData.projectId) {
+        const project = await prisma.project.findUnique({
+            where: { id: eventData.projectId },
+            select: { userId: true },
+        });
+        resolvedUserId = project?.userId;
+    }
+
+    const explicitMode = eventData.executionMode;
+    let shouldUseByok = explicitMode === "BYOK";
+
+    if (
+        !shouldUseByok &&
+        explicitMode !== "HOSTED_PRO" &&
+        explicitMode !== "HOSTED_FREE" &&
+        resolvedUserId
+    ) {
+        const [userPlan, userKey] = await Promise.all([
+            prisma.userPlan.findUnique({
+                where: { userId: resolvedUserId },
+                select: {
+                    plan: true,
+                    proSubscriptionStatus: true,
+                    proCurrentPeriodEnd: true,
+                    byokUnlocked: true,
+                },
+            }),
+            prisma.userApiKey.findUnique({
+                where: { userId: resolvedUserId },
+                select: { userId: true },
+            }),
+        ]);
+
+        if (
+            userPlan &&
+            !isProSubscriptionActive(userPlan) &&
+            userPlan.byokUnlocked &&
+            userKey
+        ) {
+            shouldUseByok = true;
+        }
+    }
+
+    if (shouldUseByok) {
+        if (!resolvedUserId) {
+            throw new Error("BYOK execution requires a valid userId");
+        }
+
+        const [userPlan, userApiKey] = await Promise.all([
+            prisma.userPlan.findUnique({
+                where: { userId: resolvedUserId },
+                select: { byokUnlocked: true },
+            }),
+            prisma.userApiKey.findUnique({
+                where: { userId: resolvedUserId },
+                select: {
+                    provider: true,
+                    encryptedKey: true,
+                },
+            }),
+        ]);
+
+        if (!userPlan?.byokUnlocked || !userApiKey) {
+            throw new Error("BYOK key is not configured for this user");
+        }
+
+        const plaintextKey = decryptSecret(userApiKey.encryptedKey);
+        return buildByokModel(userApiKey.provider, plaintextKey);
+    }
+
+    return anthropic({
+        model: "claude-haiku-4-5",
+        defaultParameters: { max_tokens: 16000 },
+    });
 }
 
 export const codeAgentfunction = inngest.createFunction(
@@ -19,54 +148,58 @@ export const codeAgentfunction = inngest.createFunction(
             throw new Error("E2B_API_KEY is required to create a sandbox");
         }
 
+        // Resolve and decrypt any BYOK key strictly in-memory so plaintext keys
+        // are never returned from step.run or serialized into durable step state.
+        const activeModel = await resolveAgentModel({
+            projectId: event.data.projectId,
+            userId: event.data.userId,
+            executionMode: event.data.executionMode,
+        });
+
         const sandboxId = await step.run("get-sandbox-id", async () => {
             const sandbox = await Sandbox.create("yosaad1000/vibe-nextjs-test3");
             await sandbox.setTimeout(SANDBOX_TIMEOUT);
             return sandbox.sandboxId;
         });
 
-
         const previousMessages = await step.run("get-previous-messages", async () => {
-        const formattedMessages: Message[] = [];
+            const formattedMessages: Message[] = [];
 
-        const messages = await prisma.message.findMany({
-            where: {
-            projectId: event.data.projectId,
-            },
-            orderBy: {
-            createdAt: "desc",
-            },
-            take: 5,
-        });
+            const messages = await prisma.message.findMany({
+                where: {
+                    projectId: event.data.projectId,
+                },
+                orderBy: {
+                    createdAt: "desc",
+                },
+                take: 5,
+            });
 
-        for (const message of messages) {
-            formattedMessages.push({
-            type: "text",
-            role: message.role === "ASSISTANT" ? "assistant" : "user",
-            content: message.content,
-            })
-        }
+            for (const message of messages) {
+                formattedMessages.push({
+                    type: "text",
+                    role: message.role === "ASSISTANT" ? "assistant" : "user",
+                    content: message.content,
+                });
+            }
 
-        return formattedMessages.reverse();
+            return formattedMessages.reverse();
         });
 
         const state = createState<AgentState>(
-        {
-            summary: "",
-            files: {},
-        },
-        {
-            messages: previousMessages,
-        },
+            {
+                summary: "",
+                files: {},
+            },
+            {
+                messages: previousMessages,
+            },
         );
 
         const agent = createAgent<AgentState>({
             name: "Code writer",
             system: PROMPT,
-            model: anthropic({
-                model: "claude-haiku-4-5",
-                defaultParameters: { max_tokens: 16000 },
-            }),
+            model: activeModel,
 
             tools: [
                 createTool({
@@ -81,8 +214,12 @@ export const codeAgentfunction = inngest.createFunction(
                             try {
                                 const sandbox = await getSandbox(sandboxId);
                                 const result = await sandbox.commands.run(commands, {
-                                    onStdout: (data: string) => { buffers.stdout += data; },
-                                    onStderr: (data: string) => { buffers.stderr += data; },
+                                    onStdout: (data: string) => {
+                                        buffers.stdout += data;
+                                    },
+                                    onStderr: (data: string) => {
+                                        buffers.stderr += data;
+                                    },
                                 });
                                 return result;
                             } catch (e) {
@@ -95,24 +232,32 @@ export const codeAgentfunction = inngest.createFunction(
                     name: "createOrUpdateFiles",
                     description: "create or modify files in the sandbox",
                     parameters: z.object({
-                        files: z.array(z.object({
-                            path: z.string(),
-                            content: z.string(),
-                        })),
+                        files: z.array(
+                            z.object({
+                                path: z.string(),
+                                content: z.string(),
+                            }),
+                        ),
                     }),
                     handler: async ({ files }, { step, network }: Tool.Options<AgentState>) => {
-                        console.log(`[createOrUpdateFiles] received ${files?.length ?? 0} files:`, files?.map(f => f.path));
+                        console.log(
+                            `[createOrUpdateFiles] received ${files?.length ?? 0} files:`,
+                            files?.map((f) => f.path),
+                        );
                         const newFiles = await step?.run("createOrUpdateFiles", async () => {
                             try {
                                 const updatedFiles = network?.state.data.files || {};
                                 const sandbox = await getSandbox(sandboxId);
                                 for (const file of files) {
-                                    // Claude sometimes drops the opening quote of "use client" 
+                                    // Claude sometimes drops the opening quote of "use client"
                                     // when it's the first thing in a file content string
-                                    const content = file.content.startsWith('use client')
-                                        ? `"use client"` + file.content.slice('use client'.length)
+                                    const content = file.content.startsWith("use client")
+                                        ? `"use client"` + file.content.slice("use client".length)
                                         : file.content;
-                                    console.log(`[write] ${file.path} first 30 chars:`, JSON.stringify(content.slice(0, 30)));
+                                    console.log(
+                                        `[write] ${file.path} first 30 chars:`,
+                                        JSON.stringify(content.slice(0, 30)),
+                                    );
                                     await sandbox.files.write(file.path, content);
                                     updatedFiles[file.path] = content;
                                 }
@@ -139,7 +284,7 @@ export const codeAgentfunction = inngest.createFunction(
                                 const sandbox = await getSandbox(sandboxId);
                                 const contents: { path: string; content: string }[] = [];
                                 for (const file of files) {
-                                    const content = await sandbox.files.read(file)
+                                    const content = await sandbox.files.read(file);
                                     contents.push({ path: file, content });
                                 }
                                 return JSON.stringify(contents);
@@ -148,12 +293,15 @@ export const codeAgentfunction = inngest.createFunction(
                             }
                         });
                     },
-                })
+                }),
             ],
             lifecycle: {
                 onResponse: async ({ result, network }) => {
                     const iter = network?.state.results.length ?? 0;
-                    console.log(`[agent iter ${iter}] output:`, JSON.stringify(result.output, null, 2));
+                    console.log(
+                        `[agent iter ${iter}] output:`,
+                        JSON.stringify(result.output, null, 2),
+                    );
                     const lastAssistantmessagetext = lastAssistantTextMessageContent(result);
                     if (lastAssistantmessagetext && network) {
                         if (lastAssistantmessagetext.includes("<task_summary>")) {
@@ -161,9 +309,8 @@ export const codeAgentfunction = inngest.createFunction(
                         }
                     }
                     return result;
-
-                }
-            }
+                },
+            },
         });
 
         const network = createNetwork<AgentState>({
@@ -174,53 +321,51 @@ export const codeAgentfunction = inngest.createFunction(
             defaultRouter: ({ network }) => {
                 const iter = network.state.results.length;
                 const lastResult = network.state.results.at(-1);
-                console.log(`[router] iteration ${iter}, last output:`, lastResult?.output.map(m => m.type).join(", "));
+                console.log(
+                    `[router] iteration ${iter}, last output:`,
+                    lastResult?.output.map((m) => m.type).join(", "),
+                );
                 if (!lastResult) return agent;
                 const summary = getLastAssistantMessage(lastResult);
                 if (summary?.includes("<task_summary>")) return undefined;
                 return agent;
             },
         });
- const promptText = event.data.text || event.data.value || "";
- const result = await network.run(promptText, { state });
 
-    const fragmentTitleGenerator = createAgent({
-      name: "fragment-title-generator",
-      description: "A fragment title generator",
-      system: FRAGMENT_TITLE_PROMPT,
-      model: anthropic({
-                model: "claude-haiku-4-5",
-                defaultParameters: { max_tokens: 16000 },
-            }),
-    })
+        const promptText = event.data.text || event.data.value || "";
+        const result = await network.run(promptText, { state });
 
-    const responseGenerator = createAgent({
-      name: "response-generator",
-      description: "A response generator",
-      system: RESPONSE_PROMPT,
-model: anthropic({
-                model: "claude-haiku-4-5",
-                defaultParameters: { max_tokens: 16000 },
-            }),
-    });
+        const fragmentTitleGenerator = createAgent({
+            name: "fragment-title-generator",
+            description: "A fragment title generator",
+            system: FRAGMENT_TITLE_PROMPT,
+            model: activeModel,
+        });
 
-    const { 
-      output: fragmentTitleOuput
-    } = await fragmentTitleGenerator.run(result.state.data.summary);
-    const { 
-      output: responseOutput
-    } = await responseGenerator.run(result.state.data.summary);
+        const responseGenerator = createAgent({
+            name: "response-generator",
+            description: "A response generator",
+            system: RESPONSE_PROMPT,
+            model: activeModel,
+        });
 
-    const isError = !result.state.data.summary || Object.keys(result.state.data.files || {}).length === 0;
+        const { output: fragmentTitleOuput } = await fragmentTitleGenerator.run(
+            result.state.data.summary,
+        );
+        const { output: responseOutput } = await responseGenerator.run(
+            result.state.data.summary,
+        );
+
+        const isError =
+            !result.state.data.summary ||
+            Object.keys(result.state.data.files || {}).length === 0;
         const sandboxUrl = await step.run("get-sandbox-url", async () => {
             const sandbox = await getSandbox(sandboxId);
             const host = sandbox.getHost(3000);
             return `https://${host}`;
         });
 
-
         await step.run("save-summary", async () => {
-
             if (isError) {
                 return await prisma.message.create({
                     data: {
@@ -242,18 +387,17 @@ model: anthropic({
                             sandboxUrl: sandboxUrl,
                             title: parseAgentOutput(fragmentTitleOuput),
                             files: result.state.data.files,
-                        }
-                    }
+                        },
+                    },
                 },
-            })
+            });
         });
 
         return {
             url: sandboxUrl,
             title: "Fragment",
             files: result.state.data.files,
-            summary: result.state.data.summary
-        }
-
-    }
+            summary: result.state.data.summary,
+        };
+    },
 );

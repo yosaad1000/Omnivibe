@@ -3,29 +3,14 @@ import { NextResponse } from "next/server";
 import { auth, currentUser } from "@clerk/nextjs/server";
 
 import { prisma } from "@/lib/db";
-import { isUserPro } from "@/lib/usage";
+import { getUserEntitlement } from "@/lib/usage";
 import {
   createCashfreeOrder,
+  getByokPriceInr,
   getCashfreeEnv,
-  getProPriceInr,
   isCashfreeConfigured,
+  resolveAppUrl,
 } from "@/lib/cashfree";
-
-function resolveAppUrl(req: Request): string {
-  const configured = process.env.NEXT_PUBLIC_APP_URL?.trim();
-  const resolved = (configured || new URL(req.url).origin).replace(/\/+$/, "");
-
-  try {
-    const parsed = new URL(resolved);
-    if (parsed.host.toLowerCase() === "www.omnivibe.in") {
-      return "https://omnivibe.in";
-    }
-  } catch {
-    // Leave unparseable URL as-is
-  }
-
-  return resolved;
-}
 
 export async function POST(req: Request) {
   try {
@@ -34,16 +19,16 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const alreadyPro = await isUserPro(userId);
-    if (alreadyPro) {
-      return NextResponse.json({ alreadyPro: true });
+    const entitlement = await getUserEntitlement(userId);
+    if (entitlement.byokUnlocked) {
+      return NextResponse.json({ alreadyUnlocked: true });
     }
 
     if (!isCashfreeConfigured()) {
       return NextResponse.json(
         {
           error:
-            "Cashfree Sandbox credentials are not configured. Set CASHFREE_APP_ID and CASHFREE_SECRET_KEY in your environment.",
+            "Cashfree credentials are not configured. Set CASHFREE_APP_ID and CASHFREE_SECRET_KEY in your environment.",
         },
         { status: 503 },
       );
@@ -57,13 +42,13 @@ export async function POST(req: Request) {
       user?.username ||
       "Omnivibe User";
 
-    const amount = getProPriceInr();
+    const amount = getByokPriceInr();
     const currency = "INR";
     const env = getCashfreeEnv();
     const appUrl = resolveAppUrl(req);
-    const orderId = `omni_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
+    const orderId = `omni_byok_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
 
-    const returnUrl = `${appUrl}/pricing/return?order_id={order_id}`;
+    const returnUrl = `${appUrl}/pricing/return?order_id={order_id}&type=byok`;
     const notifyUrl = `${appUrl}/api/cashfree/webhook`;
 
     const cfOrder = await createCashfreeOrder({
@@ -76,7 +61,7 @@ export async function POST(req: Request) {
       customerName: name,
       returnUrl,
       notifyUrl,
-      orderNote: "Omnivibe Pro One-Time Upgrade",
+      orderNote: "Omnivibe Lifetime BYOK Unlock",
     });
 
     if (!cfOrder.payment_session_id) {
@@ -86,9 +71,11 @@ export async function POST(req: Request) {
       );
     }
 
+    const resolvedOrderId = cfOrder.order_id || orderId;
+
     await prisma.payment.create({
       data: {
-        orderId: cfOrder.order_id || orderId,
+        orderId: resolvedOrderId,
         cfOrderId:
           cfOrder.cf_order_id !== undefined && cfOrder.cf_order_id !== null
             ? String(cfOrder.cf_order_id)
@@ -98,12 +85,13 @@ export async function POST(req: Request) {
         amount,
         currency,
         status: "PENDING",
-        plan: "PRO",
+        plan: "FREE",
+        productType: "BYOK_LIFETIME",
       },
     });
 
     return NextResponse.json({
-      orderId: cfOrder.order_id || orderId,
+      orderId: resolvedOrderId,
       paymentSessionId: cfOrder.payment_session_id,
       amount,
       currency,
