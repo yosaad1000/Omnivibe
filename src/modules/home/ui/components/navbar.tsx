@@ -41,6 +41,9 @@ export const Navbar = () => {
         <Show when="signed-out">
           <div className="flex items-center gap-2">
             <Button asChild variant="ghost" size="sm">
+              <Link href="/learn/workspace">Learn</Link>
+            </Button>
+            <Button asChild variant="ghost" size="sm">
               <Link href="/pricing">Pricing</Link>
             </Button>
             <SignUpButton>
@@ -55,6 +58,9 @@ export const Navbar = () => {
         </Show>
         <Show when="signed-in">
           <div className="flex items-center gap-2.5">
+            <Button asChild variant="ghost" size="sm">
+              <Link href="/learn/workspace">Learn</Link>
+            </Button>
             {isPro && (
               <Link href="/pricing">
                 <Badge className="gap-1 bg-primary/15 text-primary border border-primary/30 hover:bg-primary/20">
