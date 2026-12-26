@@ -4,7 +4,7 @@ import Link from "next/link";
 import JSZip from "jszip";
 import { toast } from "sonner";
 import { Suspense, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   EyeIcon,
   CodeIcon,
@@ -20,7 +20,7 @@ import { Fragment } from "@/generated/prisma/client";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { UserControl } from "@/components/user-control";
-import { FileExplorer } from "@/components/file-explorer";
+import { IdeWorkspace } from "@/modules/workspace/ide-workspace";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   ResizableHandle,
@@ -359,6 +359,10 @@ export const ProjectView = ({ projectId }: Props) => {
   const isMobile = useIsMobile();
 
   const { data: usage } = useQuery(trpc.usage.status.queryOptions());
+  const { mutateAsync: saveFilesAsync, isPending: isSavingFiles } = useMutation(
+    trpc.sandboxes.saveFiles.mutationOptions(),
+  );
+  const [lastSavedLabel, setLastSavedLabel] = useState<string | undefined>(undefined);
   const isPro = Boolean(usage?.hasActivePro || usage?.plan === "PRO");
   const byokUnlocked = Boolean(usage?.byokUnlocked);
   const canExportZip = Boolean(usage?.canExportZip || isPro || byokUnlocked);
@@ -553,6 +557,7 @@ export const ProjectView = ({ projectId }: Props) => {
         {!!activeFragment && (
           <FragmentWeb
             data={activeFragment}
+            savedFilesOverride={fragmentFiles ?? undefined}
             onSandboxUpdated={({ fragmentId, sandboxUrl, sandboxStatus, sandboxId }) => {
               setActiveFragment((prev) =>
                 prev && prev.id === fragmentId
@@ -569,7 +574,46 @@ export const ProjectView = ({ projectId }: Props) => {
         )}
       </TabsContent>
       <TabsContent value="code" className="flex-1 min-h-0 m-0 overflow-hidden">
-        {!!fragmentFiles && <FileExplorer files={fragmentFiles} />}
+        {!!activeFragment && !!fragmentFiles && (
+          <IdeWorkspace
+            workspaceKey={activeFragment.id}
+            mode="builder"
+            files={fragmentFiles}
+            isSaving={isSavingFiles}
+            saveLabel={lastSavedLabel}
+            showLivePreview={Object.keys(fragmentFiles).some((p) => /\.html?$/i.test(p))}
+            onSaveFiles={async ({ changedFiles, deletedPaths }) => {
+              const saved = await saveFilesAsync({
+                fragmentId: activeFragment.id,
+                files: changedFiles,
+                deletedPaths,
+              });
+              setActiveFragment((prev) =>
+                prev && prev.id === activeFragment.id
+                  ? {
+                      ...prev,
+                      files: saved.files,
+                      sandboxStatus: saved.sandboxExpired ? "EXPIRED" : prev.sandboxStatus,
+                    }
+                  : prev,
+              );
+              const time = new Date().toLocaleTimeString([], {
+                hour: "2-digit",
+                minute: "2-digit",
+              });
+              setLastSavedLabel(
+                saved.syncedToSandbox ? `Saved & synced ${time}` : `Saved ${time}`,
+              );
+              if (saved.sandboxExpired) {
+                toast.info("Changes saved to database. Open Demo tab to restore the expired sandbox.");
+              } else if (saved.syncedToSandbox) {
+                toast.success("Changes saved and synced to live preview.");
+              } else {
+                toast.success("Changes saved to project database.");
+              }
+            }}
+          />
+        )}
       </TabsContent>
     </Tabs>
   );
