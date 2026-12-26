@@ -550,7 +550,23 @@ export const ProjectView = ({ projectId }: Props) => {
       )}
 
       <TabsContent value="preview" className="flex-1 min-h-0 m-0 overflow-hidden">
-        {!!activeFragment && <FragmentWeb data={activeFragment} />}
+        {!!activeFragment && (
+          <FragmentWeb
+            data={activeFragment}
+            onSandboxUpdated={({ fragmentId, sandboxUrl, sandboxStatus, sandboxId }) => {
+              setActiveFragment((prev) =>
+                prev && prev.id === fragmentId
+                  ? {
+                      ...prev,
+                      sandboxUrl,
+                      sandboxStatus: sandboxStatus as Fragment["sandboxStatus"],
+                      sandboxId: sandboxId !== undefined ? sandboxId : prev.sandboxId,
+                    }
+                  : prev,
+              );
+            }}
+          />
+        )}
       </TabsContent>
       <TabsContent value="code" className="flex-1 min-h-0 m-0 overflow-hidden">
         {!!fragmentFiles && <FileExplorer files={fragmentFiles} />}

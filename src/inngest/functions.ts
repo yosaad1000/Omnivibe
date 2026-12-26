@@ -22,7 +22,20 @@ import {
     parseAgentOutput,
 } from "./utils";
 import { FRAGMENT_TITLE_PROMPT, PROMPT, RESPONSE_PROMPT } from "@/prompt";
-import { SANDBOX_TIMEOUT } from "./types";
+import {
+    SANDBOX_PORT,
+    SANDBOX_PROJECT_ROOT,
+    SANDBOX_TEMPLATE,
+    SANDBOX_TIMEOUT,
+} from "./types";
+import {
+    createE2BSandboxAdapter,
+    mergeProjectFiles,
+    normalizeSandboxFiles,
+    normalizeSandboxPath,
+    restoreFilesIntoSandbox,
+    stopIdleSandboxes,
+} from "@/lib/sandbox-lifecycle";
 
 interface AgentState {
     files: { [path: string]: string };
@@ -156,9 +169,34 @@ export const codeAgentfunction = inngest.createFunction(
             executionMode: event.data.executionMode,
         });
 
+        const previousFiles = await step.run("get-previous-files", async () => {
+            const latestMessage = await prisma.message.findFirst({
+                where: {
+                    projectId: event.data.projectId,
+                    role: "ASSISTANT",
+                    type: "RESULT",
+                    fragment: { isNot: null },
+                },
+                orderBy: { createdAt: "desc" },
+                select: {
+                    fragment: {
+                        select: { files: true },
+                    },
+                },
+            });
+
+            return normalizeSandboxFiles(latestMessage?.fragment?.files).files;
+        });
+
         const sandboxId = await step.run("get-sandbox-id", async () => {
-            const sandbox = await Sandbox.create("yosaad1000/vibe-nextjs-test3");
-            await sandbox.setTimeout(SANDBOX_TIMEOUT);
+            const sandbox = await Sandbox.create(SANDBOX_TEMPLATE, {
+                timeoutMs: SANDBOX_TIMEOUT,
+            });
+            if (Object.keys(previousFiles).length > 0) {
+                const adapter = createE2BSandboxAdapter();
+                const handle = await adapter.connect(sandbox.sandboxId);
+                await restoreFilesIntoSandbox(handle, previousFiles);
+            }
             return sandbox.sandboxId;
         });
 
@@ -189,7 +227,7 @@ export const codeAgentfunction = inngest.createFunction(
         const state = createState<AgentState>(
             {
                 summary: "",
-                files: {},
+                files: { ...previousFiles },
             },
             {
                 messages: previousMessages,
@@ -246,20 +284,28 @@ export const codeAgentfunction = inngest.createFunction(
                         );
                         const newFiles = await step?.run("createOrUpdateFiles", async () => {
                             try {
-                                const updatedFiles = network?.state.data.files || {};
+                                const updatedFiles = { ...(network?.state.data.files || {}) };
                                 const sandbox = await getSandbox(sandboxId);
                                 for (const file of files) {
+                                    const normalizedPath = normalizeSandboxPath(file.path);
+                                    if (!normalizedPath) {
+                                        console.warn(`[write] skipped invalid path:`, file.path);
+                                        continue;
+                                    }
                                     // Claude sometimes drops the opening quote of "use client"
                                     // when it's the first thing in a file content string
                                     const content = file.content.startsWith("use client")
                                         ? `"use client"` + file.content.slice("use client".length)
                                         : file.content;
                                     console.log(
-                                        `[write] ${file.path} first 30 chars:`,
+                                        `[write] ${normalizedPath} first 30 chars:`,
                                         JSON.stringify(content.slice(0, 30)),
                                     );
-                                    await sandbox.files.write(file.path, content);
-                                    updatedFiles[file.path] = content;
+                                    await sandbox.files.write(
+                                        `${SANDBOX_PROJECT_ROOT}/${normalizedPath}`,
+                                        content,
+                                    );
+                                    updatedFiles[normalizedPath] = content;
                                 }
                                 if (network) network.state.data.files = updatedFiles;
                                 return updatedFiles;
@@ -356,17 +402,24 @@ export const codeAgentfunction = inngest.createFunction(
             result.state.data.summary,
         );
 
+        const completeProjectFiles = mergeProjectFiles(
+            previousFiles,
+            result.state.data.files || {},
+        );
         const isError =
             !result.state.data.summary ||
-            Object.keys(result.state.data.files || {}).length === 0;
-        const sandboxUrl = await step.run("get-sandbox-url", async () => {
-            const sandbox = await getSandbox(sandboxId);
-            const host = sandbox.getHost(3000);
-            return `https://${host}`;
-        });
+            Object.keys(completeProjectFiles).length === 0;
+        const sandboxUrl = isError
+            ? ""
+            : await step.run("get-sandbox-url", async () => {
+                  const sandbox = await getSandbox(sandboxId);
+                  const host = sandbox.getHost(SANDBOX_PORT);
+                  return `https://${host}`;
+              });
 
         await step.run("save-summary", async () => {
             if (isError) {
+                await Sandbox.kill(sandboxId).catch(() => undefined);
                 return await prisma.message.create({
                     data: {
                         projectId: event.data.projectId,
@@ -376,6 +429,8 @@ export const codeAgentfunction = inngest.createFunction(
                     },
                 });
             }
+            const now = new Date();
+            const expiresAt = new Date(now.getTime() + SANDBOX_TIMEOUT);
             return await prisma.message.create({
                 data: {
                     projectId: event.data.projectId,
@@ -384,9 +439,15 @@ export const codeAgentfunction = inngest.createFunction(
                     type: "RESULT",
                     fragment: {
                         create: {
-                            sandboxUrl: sandboxUrl,
+                            sandboxUrl,
                             title: parseAgentOutput(fragmentTitleOuput),
-                            files: result.state.data.files,
+                            files: completeProjectFiles,
+                            sandboxId,
+                            sandboxStatus: "RUNNING",
+                            sandboxCreatedAt: now,
+                            sandboxExpiresAt: expiresAt,
+                            sandboxLastActiveAt: now,
+                            sandboxExtensions: 0,
                         },
                     },
                 },
@@ -395,9 +456,25 @@ export const codeAgentfunction = inngest.createFunction(
 
         return {
             url: sandboxUrl,
+            sandboxId: isError ? null : sandboxId,
             title: "Fragment",
-            files: result.state.data.files,
+            files: completeProjectFiles,
             summary: result.state.data.summary,
         };
+    },
+);
+
+export const cleanupIdleSandboxesFunction = inngest.createFunction(
+    {
+        id: "cleanup-idle-sandboxes",
+        triggers: [
+            { cron: "*/10 * * * *" },
+            { event: "sandbox/cleanup-idle" },
+        ],
+    },
+    async ({ step }) => {
+        return await step.run("stop-idle-sandboxes", async () => {
+            return await stopIdleSandboxes();
+        });
     },
 );
