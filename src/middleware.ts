@@ -1,7 +1,7 @@
 import { clerkMiddleware } from '@clerk/nextjs/server';
 import { NextResponse } from 'next/server';
 
-const EXACT_PUBLIC_PATHS = new Set(['/', '/pricing']);
+const EXACT_PUBLIC_PATHS = new Set(['/', '/pricing', '/learn']);
 const PUBLIC_PATHS = ['/sign-in', '/sign-up', '/api/inngest', '/api/cashfree/webhook'];
 
 function isPublicRoute(pathname: string) {
